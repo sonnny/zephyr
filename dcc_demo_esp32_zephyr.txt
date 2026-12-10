@@ -1,0 +1,173 @@
+/*
+
+dcc demo using zephyr pulse io on esp32s3
+tested good on speed demo and function test using pulseview
+
+compiling:
+
+assume current directory ~/Projects/appzep/example-application
+
+source ~/Projects/zephyrproject/.venv/bin/activate
+/usr/bin/west build -p always -b esp32s3_devkitc/esp32s3/procpu appdcc
+/usr/bin/west flash --esp-device /dev/ttyACM0
+
+*/
+
+
+#include <zephyr/kernel.h>
+#include <zephyr/device.h>
+#include <zephyr/drivers/pulse_io.h>
+#include <zephyr/sys/printk.h>
+
+#include "pulse_dcc.h"
+
+int main() {
+
+  uint8_t buffer[4] = {0};
+  size_t length = sizeof(buffer) / sizeof(buffer[0]);
+
+  buffer[0] = 20; // address
+  buffer[1] = 0x3F; // speed code
+  buffer[2] = 40; // speed
+  buffer[3] = buffer[0] ^ buffer[1] ^ buffer[2]; // checksum
+
+  pulse_dcc_init();
+  pulse_dcc_send(buffer, length);
+
+return 0;
+}
+
+////////////pulse_dcc.h
+#ifndef PULSE_DCC_H
+#define PULSE_DCC_H
+
+#include <zephyr/kernel.h>
+#include <zephyr/device.h>
+#include <zephyr/drivers/pulse_io.h>
+#include <zephyr/sys/printk.h>
+
+static const struct pulse_symbol BIT1_HI = {
+	  .level = 1, .duration = 58 };
+static const struct pulse_symbol BIT1_LO = {
+	  .level = 0, .duration = 58 };
+
+static const struct pulse_symbol BIT0_HI = {
+	  .level = 1, .duration = 100 };
+static const struct pulse_symbol BIT0_LO = {
+	  .level = 0, .duration = 100 };
+
+
+#define RMT_NODE DT_NODELABEL(rmt)
+const struct device *rmt_dev = DEVICE_DT_GET(RMT_NODE);
+struct pulse_io_channel *chan = NULL;
+int ret;
+
+int pulse_dcc_init(){
+
+if (!device_is_ready(rmt_dev)) {
+  printk("RMT Pulse IO device not ready\n");
+  return -ENODEV;}
+
+ /* 1. Reserve RMT channel 0 */
+ ret = pulse_io_channel_get(rmt_dev, 0, &chan);
+ if (ret < 0) {
+   printk("Failed to get channel (%d)\n", ret);
+   return ret;}
+
+/* 2. Configure channel for arbitrary {level, duration} symbols at 1 MHz (1 tick = 1 us) */
+ struct pulse_io_config cfg = {
+   .mode = PULSE_IO_MODE_SYMBOL,
+   .dir = PULSE_IO_DIR_TX,
+   .resolution_hz = 1000000,};
+
+  ret = pulse_io_channel_configure(rmt_dev, chan, &cfg);
+    if (ret < 0) {
+	  printk("Failed to configure channel (%d)\n", ret);
+	  pulse_io_channel_release(rmt_dev, chan);
+	  return ret;}
+
+  return 0;
+}
+
+void pulse_dcc_send(uint8_t *data, size_t len){
+
+  struct pulse_symbol symbols[28 + (len * 18) + 3];
+  size_t idx = 0;
+
+  // preamble
+  for (int i=0; i < 14; i++) {
+    symbols[idx++] = BIT1_HI;
+	symbols[idx++] = BIT1_LO;}
+
+  // prepend each byte with 0 bit for sync
+  for (int each_byte = 0; each_byte < len; each_byte++) {
+
+	// sync
+	symbols[idx++] = BIT0_HI;
+	symbols[idx++] = BIT0_LO;
+
+	for (int bit = 7; bit >= 0; bit--) {
+	  if (data[each_byte] & (1 << bit)) {
+	    symbols[idx++] = BIT1_HI;
+	    symbols[idx++] = BIT1_LO;
+	  } else {
+	    symbols[idx++] = BIT0_HI;
+	    symbols[idx++] = BIT0_LO;
+	  }
+	}
+  } // end for loop
+
+  // stop bit
+  symbols[idx++] = BIT1_HI;
+  symbols[idx++] = BIT1_LO;
+  symbols[idx++] = BIT1_HI;
+
+  struct pulse_io_tx_req req = {
+    .symbols = symbols,
+	.count = ARRAY_SIZE(symbols),};
+
+  // send 3 times
+  for (int i = 0; i < 10; i++) {
+    ret = pulse_io_transmit_sync(rmt_dev, chan, &req, K_MSEC(100));
+    if (ret < 0) {
+			printk("Transmit failed (%d)\n", ret);}
+	k_msleep(50);}
+
+}
+
+#endif
+
+///////////////app.overlay
+#include <zephyr/dt-bindings/pinctrl/esp32s3-pinctrl.h>
+
+&pinctrl {
+	rmt_default: rmt_default {
+		group1 {
+			pinmux = <RMT_OUT0_GPIO18>;
+		};
+	};
+};
+
+&rmt {
+	status = "okay";
+	pinctrl-0 = <&rmt_default>;
+	pinctrl-names = "default";
+};
+
+&cpu0 {
+  xtal-freq = <DT_FREQ_M(40)>;
+};
+
+&cpu1 {
+  xtal-freq = <DT_FREQ_M(40)>;
+};
+
+///////////////prj.conf
+CONFIG_PULSE_IO=y
+
+///////////////CMakeLists.txt
+cmake_minimum_required(VERSION 3.20.0)
+find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
+project(esp32_pulseio)
+target_sources(app PRIVATE src/main.c)
+
