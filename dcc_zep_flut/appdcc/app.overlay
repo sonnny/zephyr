@@ -1,0 +1,28 @@
+
+/*
+  GPIO1 is the first gpio pin on the upper left hand of
+  the xiao esp32s3 next to the reset button
+*/
+#include <zephyr/dt-bindings/pinctrl/esp32s3-pinctrl.h>
+
+&pinctrl {
+	rmt_default: rmt_default {
+		group1 {
+			pinmux = <RMT_OUT0_GPIO1>;
+		};
+	};
+};
+
+&rmt {
+	status = "okay";
+	pinctrl-0 = <&rmt_default>;
+	pinctrl-names = "default";
+};
+
+&cpu0 {
+  xtal-freq = <DT_FREQ_M(40)>;
+};
+
+&cpu1 {
+  xtal-freq = <DT_FREQ_M(40)>;
+};
